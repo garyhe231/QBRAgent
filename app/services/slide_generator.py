@@ -342,7 +342,7 @@ def _build_port_operations_slide(prs, content, page_num):
     _add_page_number(slide, page_num)
 
 
-def _build_fleet_capacity_slide(prs, content, page_num):
+def _build_fleet_capacity_slide(prs, content, page_num, extracted_data=None):
     """Slide 5: Top Carrier Fleet Capacity Growth — with bar chart."""
     slide = prs.slides.add_slide(prs.slide_layouts[6])
     data = content.get("fleet_capacity", {})
@@ -353,18 +353,36 @@ def _build_fleet_capacity_slide(prs, content, page_num):
     _add_bullets(slide, data.get("bullets", []),
                  left=Inches(0.7), top=Inches(2.2), width=Inches(5.5))
 
-    # Bar chart with representative carrier growth data
+    # Build chart data from extracted carrier capacity data
+    chart_categories = []
+    chart_values = []
+    ed = extracted_data or {}
+    cc = ed.get("carrier_capacity", {})
+    carriers = cc.get("carriers", [])
+
+    if carriers:
+        # Use real extracted data — only include carriers with growth data
+        carriers_with_growth = [c for c in carriers if c.get("growth_pct") is not None]
+        # Sort by growth descending for visual clarity
+        carriers_with_growth.sort(key=lambda c: c["growth_pct"], reverse=True)
+        for c in carriers_with_growth:
+            chart_categories.append(c["name"])
+            chart_values.append(c["growth_pct"])
+
+    has_chart_data = bool(chart_categories)
+
     chart_data_obj = None
     try:
         from pptx.chart.data import CategoryChartData
         chart_data_obj = CategoryChartData()
-        chart_data_obj.categories = [
-            "MSC", "CMA CGM", "COSCO", "Hapag", "ONE",
-            "Evergreen", "Yang Ming", "Wan Hai", "HMM", "PIL", "ZIM", "Maersk"
-        ]
-        chart_data_obj.add_series("% Growth", (
-            11.7, 7.5, 6.8, 2.5, 5.1, 10.2, 6.3, 9.4, 12.8, 13.4, -10.7, 4.3
-        ))
+
+        if has_chart_data:
+            chart_data_obj.categories = chart_categories
+            chart_data_obj.add_series("% Growth", tuple(chart_values))
+        else:
+            # No extracted data available — show empty placeholder with note
+            chart_data_obj.categories = ["Data pending"]
+            chart_data_obj.add_series("% Growth", (0,))
 
         chart_frame = slide.shapes.add_chart(
             XL_CHART_TYPE.COLUMN_CLUSTERED,
@@ -384,6 +402,15 @@ def _build_fleet_capacity_slide(prs, content, page_num):
         chart.category_axis.tick_labels.font.size = Pt(8)
         chart.value_axis.tick_labels.font.size = Pt(8)
 
+        if not has_chart_data:
+            # Add "data pending" note over the empty chart
+            _add_text_box(
+                slide,
+                Inches(8), Inches(3.5), Inches(3.5), Inches(0.5),
+                "Chart data pending from Alphaliner",
+                font_size=11, color=COLOR_GRAY,
+            )
+
     except Exception as e:
         print(f"[slide_generator] Chart creation failed: {e}")
         # Fallback: show data points as callouts
@@ -402,7 +429,7 @@ def _build_fleet_capacity_slide(prs, content, page_num):
     _add_page_number(slide, page_num)
 
 
-def _build_overcapacity_slide(prs, content, page_num):
+def _build_overcapacity_slide(prs, content, page_num, extracted_data=None):
     """Slide 6: Overcapacity Outlook with large year callouts."""
     slide = prs.slides.add_slide(prs.slide_layouts[6])
     data = content.get("overcapacity", {})
@@ -413,11 +440,12 @@ def _build_overcapacity_slide(prs, content, page_num):
 
     dp = data.get("data_points", {})
 
-    # Large year + growth callouts (mimicking the reference slide)
+    # Large year + growth callouts — use extracted data via data_points from content
+    # (ai_content already populated these from extracted_data)
     years = [
-        ("2026:", dp.get("2026_growth", "+5%")),
-        ("2027:", dp.get("2027_growth", "+9.5%")),
-        ("2028:", dp.get("2028_growth", "~10%")),
+        ("2026:", dp.get("2026_growth", "Data pending")),
+        ("2027:", dp.get("2027_growth", "Data pending")),
+        ("2028:", dp.get("2028_growth", "Data pending")),
     ]
 
     for i, (year_label, growth) in enumerate(years):
@@ -433,7 +461,7 @@ def _build_overcapacity_slide(prs, content, page_num):
             slide,
             Inches(3.2), top, Inches(3), Inches(0.8),
             growth,
-            font_size=36, color=COLOR_GREEN, bold=True,
+            font_size=36, color=COLOR_GREEN if growth != "Data pending" else COLOR_GRAY, bold=True,
         )
 
     # Bullets on right side
@@ -442,15 +470,23 @@ def _build_overcapacity_slide(prs, content, page_num):
         left=Inches(7), top=Inches(2.2), width=Inches(5.8),
     )
 
-    # Delivery chart
+    # Delivery chart — use extracted delivery projections if available
+    ed = extracted_data or {}
+    oc = ed.get("overcapacity", {})
+    delivery_projections = oc.get("delivery_projections", [])
+
     try:
         from pptx.chart.data import CategoryChartData
         chart_data_obj = CategoryChartData()
-        chart_data_obj.categories = [str(y) for y in range(2000, 2031, 2)]
-        chart_data_obj.add_series("Deliveries (Mteu)", (
-            0.3, 0.4, 0.5, 0.5, 0.6, 0.7, 0.8, 1.0, 1.2, 1.5,
-            2.5, 3.1, 3.9, 1.4, 1.4, 0.2,
-        ))
+
+        if delivery_projections and len(delivery_projections) >= 2:
+            # Use real extracted delivery projection data
+            chart_data_obj.categories = [str(y) for y, _ in delivery_projections]
+            chart_data_obj.add_series("Deliveries (Mteu)", tuple(v for _, v in delivery_projections))
+        else:
+            # No extracted delivery data — show placeholder
+            chart_data_obj.categories = ["Data pending"]
+            chart_data_obj.add_series("Deliveries (Mteu)", (0,))
 
         chart_frame = slide.shapes.add_chart(
             XL_CHART_TYPE.COLUMN_CLUSTERED,
@@ -464,6 +500,14 @@ def _build_overcapacity_slide(prs, content, page_num):
         series.format.fill.fore_color.rgb = COLOR_DARK
         chart.category_axis.tick_labels.font.size = Pt(7)
         chart.value_axis.tick_labels.font.size = Pt(7)
+
+        if not delivery_projections or len(delivery_projections) < 2:
+            _add_text_box(
+                slide,
+                Inches(8), Inches(5.5), Inches(3.5), Inches(0.4),
+                "Delivery data pending",
+                font_size=10, color=COLOR_GRAY,
+            )
     except Exception:
         pass
 
@@ -471,7 +515,7 @@ def _build_overcapacity_slide(prs, content, page_num):
     _add_page_number(slide, page_num)
 
 
-def _build_schedule_reliability_slide(prs, content, page_num):
+def _build_schedule_reliability_slide(prs, content, page_num, extracted_data=None):
     """Slide 7: Schedule Reliability."""
     slide = prs.slides.add_slide(prs.slide_layouts[6])
     data = content.get("schedule_reliability", {})
@@ -480,14 +524,25 @@ def _build_schedule_reliability_slide(prs, content, page_num):
     _add_slide_title(slide, data.get("title", "Schedule Reliability"))
     _add_subtitle(slide, data.get("subtitle", ""))
 
-    # Historical reliability bar chart (left side)
+    # Build chart from extracted historical data if available
+    ed = extracted_data or {}
+    sr = ed.get("schedule_reliability", {})
+    historical = sr.get("historical", [])
+
     try:
         from pptx.chart.data import CategoryChartData
         chart_data_obj = CategoryChartData()
-        chart_data_obj.categories = [str(y) for y in range(2016, 2026)]
-        chart_data_obj.add_series("Reliability %", (
-            75.0, 74.0, 72.0, 67.0, 35.0, 33.0, 36.0, 52.0, 55.0, 61.5,
-        ))
+
+        if historical and len(historical) >= 3:
+            # Use real extracted historical reliability data
+            chart_data_obj.categories = [str(y) for y, _ in historical]
+            chart_data_obj.add_series("Reliability %", tuple(p for _, p in historical))
+            chart_title_text = f"Global Schedule Reliability ({historical[0][0]}-{historical[-1][0]})"
+        else:
+            # No extracted historical data — show empty placeholder
+            chart_data_obj.categories = ["Data pending"]
+            chart_data_obj.add_series("Reliability %", (0,))
+            chart_title_text = "Global Schedule Reliability (data pending)"
 
         chart_frame = slide.shapes.add_chart(
             XL_CHART_TYPE.COLUMN_CLUSTERED,
@@ -497,7 +552,7 @@ def _build_schedule_reliability_slide(prs, content, page_num):
         chart = chart_frame.chart
         chart.has_legend = False
         chart.has_title = True
-        chart.chart_title.text_frame.paragraphs[0].text = "Global Schedule Reliability (2016-2025)"
+        chart.chart_title.text_frame.paragraphs[0].text = chart_title_text
         chart.chart_title.text_frame.paragraphs[0].font.size = Pt(10)
 
         series = chart.plots[0].series[0]
@@ -602,6 +657,7 @@ def generate_pptx(
     client_name: str = "",
     quarter: str = "",
     filename: str = "",
+    extracted_data: dict = None,
 ) -> str:
     """Generate the Market Updates PPTX file.
 
@@ -610,6 +666,7 @@ def generate_pptx(
         client_name: Client company name
         quarter: e.g. "Q1 2026"
         filename: Output filename (auto-generated if empty)
+        extracted_data: Structured data from data_extractor.extract_all() for chart data
 
     Returns:
         Absolute path to the generated .pptx file
@@ -620,14 +677,14 @@ def generate_pptx(
     prs.slide_width = Emu(12192000)   # 13.333 inches
     prs.slide_height = Emu(6858000)   # 7.5 inches
 
-    # Build slides
+    # Build slides — pass extracted_data to slides that have charts
     _build_section_title_slide(prs, client_name, quarter)
     _build_trade_flows_slide(prs, content, 2)
     _build_red_sea_slide(prs, content, 3)
     _build_port_operations_slide(prs, content, 4)
-    _build_fleet_capacity_slide(prs, content, 5)
-    _build_overcapacity_slide(prs, content, 6)
-    _build_schedule_reliability_slide(prs, content, 7)
+    _build_fleet_capacity_slide(prs, content, 5, extracted_data=extracted_data)
+    _build_overcapacity_slide(prs, content, 6, extracted_data=extracted_data)
+    _build_schedule_reliability_slide(prs, content, 7, extracted_data=extracted_data)
     _build_action_items_slide(prs, content, 8)
 
     # Save

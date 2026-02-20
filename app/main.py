@@ -15,6 +15,7 @@ from fastapi.templating import Jinja2Templates
 
 from app.config import OUTPUT_DIR
 from app.services.data_collector import collect_all
+from app.services.data_extractor import extract_all
 from app.services.ai_content import generate_slide_content
 from app.services.slide_generator import generate_pptx
 
@@ -67,19 +68,24 @@ async def api_generate(request: Request):
     # Step 1: Collect market data
     collected_data = collect_all(client_name=client_name, trade_lanes=trade_lanes)
 
-    # Step 2: Generate slide content (Claude or fallback)
+    # Step 2: Extract structured data from raw scraped content
+    extracted_data = extract_all(collected_data, client_name=client_name)
+
+    # Step 3: Generate slide content (Claude or fallback with extracted data)
     content = generate_slide_content(
         collected_data,
         client_name=client_name,
         quarter=quarter,
         trade_lanes=trade_lanes,
+        extracted_data=extracted_data,
     )
 
-    # Step 3: Generate PPTX
+    # Step 4: Generate PPTX (pass extracted data for charts)
     filepath = generate_pptx(
         content,
         client_name=client_name,
         quarter=quarter,
+        extracted_data=extracted_data,
     )
 
     filename = os.path.basename(filepath)
