@@ -1,0 +1,358 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>QBR Market Updates Agent</title>
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@picocss/pico@2/css/pico.min.css">
+    <style>
+        :root {
+            --pico-font-size: 16px;
+        }
+        .hero {
+            background: linear-gradient(135deg, #1B2A4A 0%, #3B82F6 100%);
+            color: white;
+            padding: 2rem;
+            border-radius: 12px;
+            margin-bottom: 2rem;
+        }
+        .hero h1 { color: white; margin-bottom: 0.5rem; }
+        .hero p { color: rgba(255,255,255,0.85); margin-bottom: 0; }
+        .step-indicator {
+            display: flex;
+            gap: 1rem;
+            margin: 1.5rem 0;
+        }
+        .step {
+            flex: 1;
+            text-align: center;
+            padding: 0.75rem;
+            background: #f1f5f9;
+            border-radius: 8px;
+            font-size: 0.85rem;
+            color: #64748b;
+            border: 2px solid transparent;
+            transition: all 0.3s;
+        }
+        .step.active {
+            background: #dbeafe;
+            color: #1e40af;
+            border-color: #3b82f6;
+            font-weight: 600;
+        }
+        .step.done {
+            background: #d1fae5;
+            color: #065f46;
+            border-color: #10b981;
+        }
+        .step-num {
+            display: block;
+            font-size: 1.2rem;
+            font-weight: 700;
+            margin-bottom: 0.25rem;
+        }
+        .source-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+            gap: 0.5rem;
+            margin-top: 0.5rem;
+        }
+        .source-chip {
+            padding: 0.4rem 0.8rem;
+            border-radius: 6px;
+            font-size: 0.8rem;
+            background: #f1f5f9;
+        }
+        .source-chip.ok { background: #d1fae5; color: #065f46; }
+        .source-chip.failed { background: #fecaca; color: #991b1b; }
+        .source-chip.pending { background: #fef3c7; color: #92400e; }
+        .download-btn {
+            display: inline-block;
+            background: #10b981;
+            color: white;
+            padding: 0.75rem 2rem;
+            border-radius: 8px;
+            text-decoration: none;
+            font-weight: 600;
+            font-size: 1.1rem;
+            margin-top: 1rem;
+        }
+        .download-btn:hover { background: #059669; color: white; }
+        #progress-log {
+            background: #1e293b;
+            color: #94a3b8;
+            padding: 1rem;
+            border-radius: 8px;
+            font-family: monospace;
+            font-size: 0.85rem;
+            max-height: 300px;
+            overflow-y: auto;
+            display: none;
+        }
+        #progress-log .log-ok { color: #4ade80; }
+        #progress-log .log-err { color: #f87171; }
+        #progress-log .log-info { color: #60a5fa; }
+        .history-table { font-size: 0.9rem; }
+        .badge {
+            display: inline-block;
+            padding: 0.2rem 0.5rem;
+            border-radius: 4px;
+            font-size: 0.75rem;
+            font-weight: 600;
+        }
+        .badge-ok { background: #d1fae5; color: #065f46; }
+        .badge-partial { background: #fef3c7; color: #92400e; }
+    </style>
+</head>
+<body>
+    <main class="container">
+        <!-- Hero -->
+        <div class="hero">
+            <h1>QBR Market Updates Agent</h1>
+            <p>Automatically generate professional "Market Updates" slides for your Quarterly Business Review. Powered by real-time market data and AI analysis.</p>
+        </div>
+
+        <!-- Step Indicator -->
+        <div class="step-indicator">
+            <div class="step" id="step-1">
+                <span class="step-num">1</span>
+                Configure
+            </div>
+            <div class="step" id="step-2">
+                <span class="step-num">2</span>
+                Collect Data
+            </div>
+            <div class="step" id="step-3">
+                <span class="step-num">3</span>
+                Generate Content
+            </div>
+            <div class="step" id="step-4">
+                <span class="step-num">4</span>
+                Build Slides
+            </div>
+        </div>
+
+        <!-- Input Form -->
+        <article id="form-card">
+            <header>Configure QBR Parameters</header>
+            <form id="qbr-form" onsubmit="generateQBR(event)">
+                <div class="grid">
+                    <label>
+                        Client Name
+                        <input type="text" id="client-name" placeholder="e.g., Fluidra" required>
+                    </label>
+                    <label>
+                        Quarter
+                        <select id="quarter" required>
+                            <option value="Q1 2026" selected>Q1 2026</option>
+                            <option value="Q4 2025">Q4 2025</option>
+                            <option value="Q3 2025">Q3 2025</option>
+                            <option value="Q2 2025">Q2 2025</option>
+                            <option value="Q2 2026">Q2 2026</option>
+                        </select>
+                    </label>
+                </div>
+                <label>
+                    Trade Lanes of Interest
+                    <input type="text" id="trade-lanes" placeholder="e.g., Asia to US West Coast, Asia to US East Coast" value="Asia to US West Coast, Asia to US East Coast">
+                </label>
+
+                <button type="submit" id="btn-generate">Generate Market Updates Slides</button>
+            </form>
+        </article>
+
+        <!-- Progress Section -->
+        <article id="progress-card" style="display:none;">
+            <header>Generation Progress</header>
+            <div id="progress-log"></div>
+            <div id="source-status" style="margin-top:1rem;"></div>
+        </article>
+
+        <!-- Result Section -->
+        <article id="result-card" style="display:none;">
+            <header>Generation Complete</header>
+            <div id="result-content"></div>
+        </article>
+
+        <!-- Generation History -->
+        <article>
+            <header>Generation History</header>
+            <table class="history-table">
+                <thead>
+                    <tr>
+                        <th>Time</th>
+                        <th>Client</th>
+                        <th>Quarter</th>
+                        <th>Trade Lanes</th>
+                        <th>Sources</th>
+                        <th>Download</th>
+                    </tr>
+                </thead>
+                <tbody id="history-table">
+                    {% if history %}
+                        {% for h in history %}
+                        <tr>
+                            <td>{{ h.timestamp[:19] }}</td>
+                            <td>{{ h.client_name }}</td>
+                            <td>{{ h.quarter }}</td>
+                            <td>{{ h.trade_lanes }}</td>
+                            <td><span class="badge badge-ok">{{ h.sources_ok }}/{{ h.sources_ok + h.sources_failed }}</span></td>
+                            <td><a href="/api/download/{{ h.filename }}">Download</a></td>
+                        </tr>
+                        {% endfor %}
+                    {% else %}
+                        <tr><td colspan="6">No slides generated yet.</td></tr>
+                    {% endif %}
+                </tbody>
+            </table>
+        </article>
+
+        <!-- Slide Preview Info -->
+        <article>
+            <header>What Gets Generated</header>
+            <p>The agent generates 8 professional slides covering:</p>
+            <div class="grid">
+                <div>
+                    <ol>
+                        <li><strong>Section Title</strong> — "Market Updates"</li>
+                        <li><strong>Trade Flows</strong> — Tariff impacts, volume trends</li>
+                        <li><strong>Red Sea / Suez</strong> — Carrier routing decisions</li>
+                        <li><strong>Port Operations</strong> — Congestion & equipment</li>
+                    </ol>
+                </div>
+                <div>
+                    <ol start="5">
+                        <li><strong>Fleet Capacity</strong> — Carrier growth with chart</li>
+                        <li><strong>Overcapacity Outlook</strong> — 2026-2028 projections</li>
+                        <li><strong>Schedule Reliability</strong> — On-time trends</li>
+                        <li><strong>Action Items</strong> — Strategic recommendations</li>
+                    </ol>
+                </div>
+            </div>
+            <p><small>Data sources: Freightos FBX, Drewry WCI, Alphaliner, The Loadstar, gCaptain, Splash247, Sea-Intelligence, FreightWaves, Wikipedia</small></p>
+        </article>
+    </main>
+
+    <script>
+    function log(msg, type) {
+        const el = document.getElementById('progress-log');
+        const cls = type === 'ok' ? 'log-ok' : type === 'err' ? 'log-err' : 'log-info';
+        el.innerHTML += `<div class="${cls}">[${new Date().toLocaleTimeString()}] ${msg}</div>`;
+        el.scrollTop = el.scrollHeight;
+    }
+
+    function setStep(n) {
+        for (let i = 1; i <= 4; i++) {
+            const el = document.getElementById('step-' + i);
+            el.classList.remove('active', 'done');
+            if (i < n) el.classList.add('done');
+            else if (i === n) el.classList.add('active');
+        }
+    }
+
+    async function generateQBR(e) {
+        e.preventDefault();
+
+        const btn = document.getElementById('btn-generate');
+        const progressCard = document.getElementById('progress-card');
+        const progressLog = document.getElementById('progress-log');
+        const resultCard = document.getElementById('result-card');
+
+        btn.disabled = true;
+        btn.textContent = 'Generating...';
+        btn.setAttribute('aria-busy', 'true');
+        progressLog.innerHTML = '';
+        progressLog.style.display = 'block';
+        progressCard.style.display = '';
+        resultCard.style.display = 'none';
+
+        const clientName = document.getElementById('client-name').value;
+        const quarter = document.getElementById('quarter').value;
+        const tradeLanes = document.getElementById('trade-lanes').value;
+
+        setStep(1);
+        log('Starting QBR Market Updates generation...', 'info');
+        log(`Client: ${clientName} | Quarter: ${quarter}`, 'info');
+        log(`Trade Lanes: ${tradeLanes}`, 'info');
+
+        setStep(2);
+        log('Collecting market data from web sources...', 'info');
+
+        try {
+            const resp = await fetch('/api/generate', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    client_name: clientName,
+                    quarter: quarter,
+                    trade_lanes: tradeLanes,
+                }),
+            });
+
+            if (!resp.ok) {
+                const err = await resp.json();
+                throw new Error(err.detail || 'Generation failed');
+            }
+
+            const data = await resp.json();
+
+            setStep(3);
+            log(`Data collected: ${data.sources.ok} sources OK, ${data.sources.failed} failed`, data.sources.failed > 0 ? 'err' : 'ok');
+
+            setStep(4);
+            log(`Generated ${data.slides_generated} slides`, 'ok');
+            log(`File: ${data.filename}`, 'ok');
+            log('Done!', 'ok');
+
+            // Show result
+            resultCard.style.display = '';
+            document.getElementById('result-content').innerHTML = `
+                <p>Successfully generated <strong>${data.slides_generated} Market Updates slides</strong> for ${clientName} (${quarter}).</p>
+                <p>Data sources: <strong>${data.sources.ok}</strong> collected, <strong>${data.sources.failed}</strong> unavailable.</p>
+                <a href="${data.download_url}" class="download-btn">Download PPTX</a>
+            `;
+
+            // Refresh history
+            loadHistory();
+
+        } catch (err) {
+            log('ERROR: ' + err.message, 'err');
+            resultCard.style.display = '';
+            document.getElementById('result-content').innerHTML = `
+                <p style="color:#dc2626;">Error: ${err.message}</p>
+            `;
+        } finally {
+            btn.disabled = false;
+            btn.textContent = 'Generate Market Updates Slides';
+            btn.removeAttribute('aria-busy');
+        }
+    }
+
+    async function loadHistory() {
+        try {
+            const resp = await fetch('/api/history');
+            const data = await resp.json();
+            const tbody = document.getElementById('history-table');
+
+            if (!data.length) {
+                tbody.innerHTML = '<tr><td colspan="6">No slides generated yet.</td></tr>';
+                return;
+            }
+
+            tbody.innerHTML = data.map(h => `
+                <tr>
+                    <td>${h.timestamp.substring(0, 19)}</td>
+                    <td>${h.client_name}</td>
+                    <td>${h.quarter}</td>
+                    <td>${h.trade_lanes}</td>
+                    <td><span class="badge badge-ok">${h.sources_ok}/${h.sources_ok + h.sources_failed}</span></td>
+                    <td><a href="/api/download/${h.filename}">Download</a></td>
+                </tr>
+            `).join('');
+        } catch (err) {
+            console.error('Failed to load history:', err);
+        }
+    }
+    </script>
+</body>
+</html>

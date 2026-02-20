@@ -1,0 +1,642 @@
+"""
+PPTX slide generator for QBR Market Updates section.
+
+Generates professional slides matching the Flexport QBR style:
+- 16:9 widescreen format (13.333 x 7.5 inches)
+- Clean, corporate styling with Flexport-inspired color palette
+- Section title slide + 7 content slides
+"""
+
+import os
+from datetime import datetime
+from pptx import Presentation
+from pptx.util import Inches, Pt, Emu
+from pptx.dml.color import RGBColor
+from pptx.enum.text import PP_ALIGN, MSO_ANCHOR
+from pptx.enum.shapes import MSO_SHAPE
+from pptx.enum.chart import XL_CHART_TYPE, XL_LEGEND_POSITION
+
+from app.config import OUTPUT_DIR
+
+
+# ---------------------------------------------------------------------------
+# Color palette (inspired by Flexport QBR)
+# ---------------------------------------------------------------------------
+COLOR_DARK = RGBColor(0x1B, 0x2A, 0x4A)      # Dark navy for text
+COLOR_ACCENT = RGBColor(0x3B, 0x82, 0xF6)     # Blue accent
+COLOR_LIGHT_BG = RGBColor(0xE8, 0xEC, 0xF1)   # Light gray-blue background
+COLOR_WHITE = RGBColor(0xFF, 0xFF, 0xFF)
+COLOR_GRAY = RGBColor(0x64, 0x74, 0x8B)       # Muted gray for subtitles
+COLOR_GREEN = RGBColor(0x10, 0xB9, 0x81)      # Green for positive metrics
+COLOR_RED = RGBColor(0xEF, 0x44, 0x44)        # Red for alerts
+COLOR_ORANGE = RGBColor(0xF5, 0x9E, 0x0B)     # Orange for warnings
+COLOR_BG_DARK = RGBColor(0x0F, 0x17, 0x2A)    # Dark slide background
+
+SLIDE_WIDTH = Inches(13.333)
+SLIDE_HEIGHT = Inches(7.5)
+
+
+def _set_slide_bg(slide, color):
+    """Set solid background color for a slide."""
+    background = slide.background
+    fill = background.fill
+    fill.solid()
+    fill.fore_color.rgb = color
+
+
+def _add_text_box(slide, left, top, width, height, text, font_size=18,
+                  color=COLOR_DARK, bold=False, alignment=PP_ALIGN.LEFT,
+                  font_name="Calibri"):
+    """Add a text box to a slide."""
+    txBox = slide.shapes.add_textbox(left, top, width, height)
+    tf = txBox.text_frame
+    tf.word_wrap = True
+    p = tf.paragraphs[0]
+    p.text = text
+    p.font.size = Pt(font_size)
+    p.font.color.rgb = color
+    p.font.bold = bold
+    p.font.name = font_name
+    p.alignment = alignment
+    return txBox
+
+
+def _add_section_label(slide, text):
+    """Add the small blue section label at top-left (e.g., 'MARKET UPDATE | OCEAN FREIGHT')."""
+    _add_text_box(
+        slide,
+        Inches(0.7), Inches(0.4), Inches(6), Inches(0.4),
+        text,
+        font_size=10, color=COLOR_ACCENT, bold=True,
+    )
+
+
+def _add_slide_title(slide, title, top=None):
+    """Add main slide title."""
+    if top is None:
+        top = Inches(0.75)
+    _add_text_box(
+        slide,
+        Inches(0.7), top, Inches(10), Inches(0.8),
+        title,
+        font_size=28, color=COLOR_DARK, bold=True,
+    )
+
+
+def _add_subtitle(slide, subtitle, top=None):
+    """Add slide subtitle."""
+    if top is None:
+        top = Inches(1.5)
+    _add_text_box(
+        slide,
+        Inches(0.7), top, Inches(10), Inches(0.5),
+        subtitle,
+        font_size=14, color=COLOR_GRAY,
+    )
+
+
+def _add_bullets(slide, bullets, left=None, top=None, width=None, font_size=14):
+    """Add bullet points to a slide."""
+    if left is None:
+        left = Inches(0.7)
+    if top is None:
+        top = Inches(2.2)
+    if width is None:
+        width = Inches(5.5)
+
+    height = Inches(0.45) * len(bullets) + Inches(0.5)
+    txBox = slide.shapes.add_textbox(left, top, width, height)
+    tf = txBox.text_frame
+    tf.word_wrap = True
+
+    for i, bullet in enumerate(bullets):
+        if i == 0:
+            p = tf.paragraphs[0]
+        else:
+            p = tf.add_paragraph()
+        p.text = bullet
+        p.font.size = Pt(font_size)
+        p.font.color.rgb = COLOR_DARK
+        p.font.name = "Calibri"
+        p.space_after = Pt(8)
+        p.level = 0
+        # Add bullet character
+        p.text = f"\u2022  {bullet}"
+
+    return txBox
+
+
+def _add_data_callout(slide, label, value, left, top, width=Inches(3),
+                      height=Inches(1.2), value_color=COLOR_ACCENT):
+    """Add a data callout box (label + large value)."""
+    # Background shape
+    shape = slide.shapes.add_shape(
+        MSO_SHAPE.ROUNDED_RECTANGLE, left, top, width, height,
+    )
+    shape.fill.solid()
+    shape.fill.fore_color.rgb = COLOR_WHITE
+    shape.line.fill.background()
+
+    # Add shadow effect via shape properties
+    shape.shadow.inherit = False
+
+    # Label
+    _add_text_box(
+        slide,
+        left + Inches(0.2), top + Inches(0.15), width - Inches(0.4), Inches(0.3),
+        label,
+        font_size=10, color=COLOR_GRAY, bold=False,
+    )
+
+    # Value
+    _add_text_box(
+        slide,
+        left + Inches(0.2), top + Inches(0.5), width - Inches(0.4), Inches(0.5),
+        value,
+        font_size=20, color=value_color, bold=True,
+    )
+
+
+def _add_page_number(slide, number):
+    """Add page number at bottom-right."""
+    _add_text_box(
+        slide,
+        Inches(12.3), Inches(7.0), Inches(0.8), Inches(0.3),
+        str(number),
+        font_size=10, color=COLOR_GRAY, alignment=PP_ALIGN.RIGHT,
+    )
+
+
+def _add_source_text(slide, source_text, bottom=None):
+    """Add source attribution at bottom of slide."""
+    if bottom is None:
+        bottom = Inches(6.8)
+    _add_text_box(
+        slide,
+        Inches(0.7), bottom, Inches(8), Inches(0.3),
+        f"Sources: {source_text}",
+        font_size=8, color=COLOR_GRAY,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Individual slide builders
+# ---------------------------------------------------------------------------
+
+def _build_section_title_slide(prs, client_name, quarter):
+    """Slide 1: Section title 'Market Updates'."""
+    slide = prs.slides.add_slide(prs.slide_layouts[6])  # Blank layout
+    _set_slide_bg(slide, COLOR_LIGHT_BG)
+
+    _add_text_box(
+        slide,
+        Inches(0.7), Inches(2.5), Inches(8), Inches(1.5),
+        "Market Updates",
+        font_size=48, color=COLOR_DARK, bold=True,
+    )
+
+    # Decorative accent bar
+    shape = slide.shapes.add_shape(
+        MSO_SHAPE.RECTANGLE,
+        Inches(0.7), Inches(4.2), Inches(2), Inches(0.06),
+    )
+    shape.fill.solid()
+    shape.fill.fore_color.rgb = COLOR_ACCENT
+    shape.line.fill.background()
+
+    # Subtitle with quarter and date
+    _add_text_box(
+        slide,
+        Inches(0.7), Inches(4.5), Inches(6), Inches(0.5),
+        f"{quarter} Review  |  {client_name}" if client_name else f"{quarter} Review",
+        font_size=16, color=COLOR_GRAY,
+    )
+
+
+def _build_trade_flows_slide(prs, content, page_num):
+    """Slide 2: Trade Flows Are Reshaping."""
+    slide = prs.slides.add_slide(prs.slide_layouts[6])
+    data = content.get("trade_flows", {})
+
+    _add_section_label(slide, "MARKET UPDATE  |  OCEAN FREIGHT")
+    _add_slide_title(slide, data.get("title", "Trade Flows Are Reshaping"))
+    _add_subtitle(slide, data.get("subtitle", ""))
+    _add_bullets(slide, data.get("bullets", []), width=Inches(5.5))
+
+    # Data callouts on the right side
+    dp = data.get("data_points", {})
+    if dp:
+        callout_left = Inches(7.5)
+        _add_data_callout(
+            slide, "NA Import Trend",
+            dp.get("na_import_trend", "N/A"),
+            callout_left, Inches(2.2),
+            value_color=COLOR_RED,
+        )
+        _add_data_callout(
+            slide, "Global Trade Trend",
+            dp.get("global_trade_trend", "N/A"),
+            callout_left, Inches(3.7),
+            value_color=COLOR_GREEN,
+        )
+        _add_data_callout(
+            slide, "Tariff Impact",
+            dp.get("tariff_impact", "N/A"),
+            callout_left, Inches(5.2),
+            value_color=COLOR_ORANGE,
+        )
+
+    _add_source_text(slide, "Container Statistics, Market Analysis")
+    _add_page_number(slide, page_num)
+
+
+def _build_red_sea_slide(prs, content, page_num):
+    """Slide 3: Red Sea / Suez Canal Situation."""
+    slide = prs.slides.add_slide(prs.slide_layouts[6])
+    data = content.get("red_sea", {})
+
+    _add_section_label(slide, "MARKET UPDATE  |  OCEAN FREIGHT")
+    _add_slide_title(slide, data.get("title", "Red Sea / Suez Canal Update"))
+    _add_subtitle(slide, data.get("subtitle", ""))
+
+    # Carrier status boxes instead of just bullets
+    dp = data.get("data_points", {})
+    carriers = [
+        ("Maersk", dp.get("maersk_status", "N/A"), COLOR_GREEN),
+        ("CMA CGM", dp.get("cma_cgm_status", "N/A"), COLOR_RED),
+        ("Others", dp.get("others_status", "N/A"), COLOR_ORANGE),
+    ]
+
+    for i, (carrier, status, color) in enumerate(carriers):
+        left = Inches(0.7) + Inches(4.2) * i
+        top = Inches(2.2)
+
+        # Carrier name box
+        shape = slide.shapes.add_shape(
+            MSO_SHAPE.ROUNDED_RECTANGLE,
+            left, top, Inches(3.8), Inches(1.5),
+        )
+        shape.fill.solid()
+        shape.fill.fore_color.rgb = COLOR_WHITE
+        shape.line.color.rgb = color
+        shape.line.width = Pt(2)
+
+        _add_text_box(
+            slide,
+            left + Inches(0.2), top + Inches(0.15), Inches(3.4), Inches(0.35),
+            carrier,
+            font_size=16, color=COLOR_DARK, bold=True,
+        )
+        _add_text_box(
+            slide,
+            left + Inches(0.2), top + Inches(0.6), Inches(3.4), Inches(0.7),
+            status,
+            font_size=12, color=COLOR_GRAY,
+        )
+
+    # Bullets below
+    _add_bullets(
+        slide, data.get("bullets", []),
+        top=Inches(4.2), width=Inches(12),
+    )
+
+    _add_source_text(slide, "Alphaliner, Drewry, MarineTraffic, Industry Reports")
+    _add_page_number(slide, page_num)
+
+
+def _build_port_operations_slide(prs, content, page_num):
+    """Slide 4: Port Operations & Equipment Availability."""
+    slide = prs.slides.add_slide(prs.slide_layouts[6])
+    data = content.get("port_operations", {})
+
+    _add_section_label(slide, "MARKET UPDATE  |  OCEAN FREIGHT")
+    _add_slide_title(slide, data.get("title", "Port Operations & Equipment Availability"))
+    _add_subtitle(slide, data.get("subtitle", ""))
+    _add_bullets(slide, data.get("bullets", []), width=Inches(5.5))
+
+    # Impact flow diagram as text callouts
+    dp = data.get("data_points", {})
+    if dp:
+        # Right side callouts
+        callout_left = Inches(7.5)
+        _add_data_callout(
+            slide, "Asia Congestion",
+            dp.get("asia_congestion", "N/A"),
+            callout_left, Inches(2.2),
+            value_color=COLOR_ORANGE,
+        )
+        _add_data_callout(
+            slide, "Equipment Status",
+            dp.get("equipment_status", "N/A"),
+            callout_left, Inches(3.7),
+            value_color=COLOR_RED,
+        )
+        _add_data_callout(
+            slide, "Timeliness Trend",
+            dp.get("timeliness_trend", "N/A"),
+            callout_left, Inches(5.2),
+            value_color=COLOR_GREEN,
+        )
+
+    _add_source_text(slide, "Industry Reports, Port Authority Data")
+    _add_page_number(slide, page_num)
+
+
+def _build_fleet_capacity_slide(prs, content, page_num):
+    """Slide 5: Top Carrier Fleet Capacity Growth — with bar chart."""
+    slide = prs.slides.add_slide(prs.slide_layouts[6])
+    data = content.get("fleet_capacity", {})
+
+    _add_section_label(slide, "MARKET UPDATE  |  OCEAN FREIGHT")
+    _add_slide_title(slide, data.get("title", "Top Carrier Fleet Capacity Growth"))
+    _add_subtitle(slide, data.get("subtitle", ""))
+    _add_bullets(slide, data.get("bullets", []),
+                 left=Inches(0.7), top=Inches(2.2), width=Inches(5.5))
+
+    # Bar chart with representative carrier growth data
+    chart_data_obj = None
+    try:
+        from pptx.chart.data import CategoryChartData
+        chart_data_obj = CategoryChartData()
+        chart_data_obj.categories = [
+            "MSC", "CMA CGM", "COSCO", "Hapag", "ONE",
+            "Evergreen", "Yang Ming", "Wan Hai", "HMM", "PIL", "ZIM", "Maersk"
+        ]
+        chart_data_obj.add_series("% Growth", (
+            11.7, 7.5, 6.8, 2.5, 5.1, 10.2, 6.3, 9.4, 12.8, 13.4, -10.7, 4.3
+        ))
+
+        chart_frame = slide.shapes.add_chart(
+            XL_CHART_TYPE.COLUMN_CLUSTERED,
+            Inches(7), Inches(2.0), Inches(5.8), Inches(4.2),
+            chart_data_obj,
+        )
+        chart = chart_frame.chart
+        chart.has_legend = False
+
+        # Style the chart
+        plot = chart.plots[0]
+        series = plot.series[0]
+        series.format.fill.solid()
+        series.format.fill.fore_color.rgb = COLOR_ACCENT
+
+        chart.value_axis.has_title = False
+        chart.category_axis.tick_labels.font.size = Pt(8)
+        chart.value_axis.tick_labels.font.size = Pt(8)
+
+    except Exception as e:
+        print(f"[slide_generator] Chart creation failed: {e}")
+        # Fallback: show data points as callouts
+        dp = data.get("data_points", {})
+        if dp:
+            _add_data_callout(
+                slide, "Total Growth", dp.get("total_growth", "N/A"),
+                Inches(7.5), Inches(2.5), value_color=COLOR_GREEN,
+            )
+            _add_data_callout(
+                slide, "Top Grower", dp.get("top_grower", "N/A"),
+                Inches(7.5), Inches(4.0), value_color=COLOR_ACCENT,
+            )
+
+    _add_source_text(slide, "Alphaliner")
+    _add_page_number(slide, page_num)
+
+
+def _build_overcapacity_slide(prs, content, page_num):
+    """Slide 6: Overcapacity Outlook with large year callouts."""
+    slide = prs.slides.add_slide(prs.slide_layouts[6])
+    data = content.get("overcapacity", {})
+
+    _add_section_label(slide, "MARKET UPDATE  |  OCEAN FREIGHT")
+    _add_slide_title(slide, data.get("title", "Overcapacity Is Looming"))
+    _add_subtitle(slide, data.get("subtitle", ""))
+
+    dp = data.get("data_points", {})
+
+    # Large year + growth callouts (mimicking the reference slide)
+    years = [
+        ("2026:", dp.get("2026_growth", "+5%")),
+        ("2027:", dp.get("2027_growth", "+9.5%")),
+        ("2028:", dp.get("2028_growth", "~10%")),
+    ]
+
+    for i, (year_label, growth) in enumerate(years):
+        top = Inches(2.2) + Inches(1.3) * i
+
+        _add_text_box(
+            slide,
+            Inches(0.7), top, Inches(2.5), Inches(0.8),
+            year_label,
+            font_size=36, color=COLOR_DARK, bold=True,
+        )
+        _add_text_box(
+            slide,
+            Inches(3.2), top, Inches(3), Inches(0.8),
+            growth,
+            font_size=36, color=COLOR_GREEN, bold=True,
+        )
+
+    # Bullets on right side
+    _add_bullets(
+        slide, data.get("bullets", []),
+        left=Inches(7), top=Inches(2.2), width=Inches(5.8),
+    )
+
+    # Delivery chart
+    try:
+        from pptx.chart.data import CategoryChartData
+        chart_data_obj = CategoryChartData()
+        chart_data_obj.categories = [str(y) for y in range(2000, 2031, 2)]
+        chart_data_obj.add_series("Deliveries (Mteu)", (
+            0.3, 0.4, 0.5, 0.5, 0.6, 0.7, 0.8, 1.0, 1.2, 1.5,
+            2.5, 3.1, 3.9, 1.4, 1.4, 0.2,
+        ))
+
+        chart_frame = slide.shapes.add_chart(
+            XL_CHART_TYPE.COLUMN_CLUSTERED,
+            Inches(7), Inches(4.5), Inches(5.5), Inches(2.5),
+            chart_data_obj,
+        )
+        chart = chart_frame.chart
+        chart.has_legend = False
+        series = chart.plots[0].series[0]
+        series.format.fill.solid()
+        series.format.fill.fore_color.rgb = COLOR_DARK
+        chart.category_axis.tick_labels.font.size = Pt(7)
+        chart.value_axis.tick_labels.font.size = Pt(7)
+    except Exception:
+        pass
+
+    _add_source_text(slide, "Alphaliner")
+    _add_page_number(slide, page_num)
+
+
+def _build_schedule_reliability_slide(prs, content, page_num):
+    """Slide 7: Schedule Reliability."""
+    slide = prs.slides.add_slide(prs.slide_layouts[6])
+    data = content.get("schedule_reliability", {})
+
+    _add_section_label(slide, "MARKET UPDATE  |  OCEAN FREIGHT")
+    _add_slide_title(slide, data.get("title", "Schedule Reliability"))
+    _add_subtitle(slide, data.get("subtitle", ""))
+
+    # Historical reliability bar chart (left side)
+    try:
+        from pptx.chart.data import CategoryChartData
+        chart_data_obj = CategoryChartData()
+        chart_data_obj.categories = [str(y) for y in range(2016, 2026)]
+        chart_data_obj.add_series("Reliability %", (
+            75.0, 74.0, 72.0, 67.0, 35.0, 33.0, 36.0, 52.0, 55.0, 61.5,
+        ))
+
+        chart_frame = slide.shapes.add_chart(
+            XL_CHART_TYPE.COLUMN_CLUSTERED,
+            Inches(0.7), Inches(2.2), Inches(5.5), Inches(4.0),
+            chart_data_obj,
+        )
+        chart = chart_frame.chart
+        chart.has_legend = False
+        chart.has_title = True
+        chart.chart_title.text_frame.paragraphs[0].text = "Global Schedule Reliability (2016-2025)"
+        chart.chart_title.text_frame.paragraphs[0].font.size = Pt(10)
+
+        series = chart.plots[0].series[0]
+        series.format.fill.solid()
+        series.format.fill.fore_color.rgb = COLOR_ACCENT
+        chart.category_axis.tick_labels.font.size = Pt(8)
+        chart.value_axis.tick_labels.font.size = Pt(8)
+    except Exception:
+        pass
+
+    # Bullets on right
+    _add_bullets(
+        slide, data.get("bullets", []),
+        left=Inches(7), top=Inches(2.2), width=Inches(5.8),
+    )
+
+    # Data callouts
+    dp = data.get("data_points", {})
+    if dp:
+        _add_data_callout(
+            slide, "Global Reliability",
+            dp.get("global_reliability", "N/A"),
+            Inches(7), Inches(5.2), value_color=COLOR_ACCENT,
+        )
+        _add_data_callout(
+            slide, "Best Alliance",
+            dp.get("best_alliance", "N/A"),
+            Inches(10.2), Inches(5.2), value_color=COLOR_GREEN,
+        )
+
+    _add_source_text(slide, "Sea-Intelligence, Carrier Reports")
+    _add_page_number(slide, page_num)
+
+
+def _build_action_items_slide(prs, content, page_num):
+    """Slide 8: Strategic Ocean Action Items (dark background)."""
+    slide = prs.slides.add_slide(prs.slide_layouts[6])
+    _set_slide_bg(slide, COLOR_BG_DARK)
+    data = content.get("action_items", {})
+
+    _add_text_box(
+        slide,
+        Inches(0.7), Inches(0.8), Inches(8), Inches(1.2),
+        data.get("title", "Strategic ocean\naction items"),
+        font_size=36, color=COLOR_WHITE, bold=True,
+    )
+
+    bullets = data.get("bullets", [])
+    top = Inches(2.5)
+    for bullet in bullets:
+        # Checkbox icon (unicode square)
+        _add_text_box(
+            slide,
+            Inches(0.7), top, Inches(0.5), Inches(0.4),
+            "\u2610",
+            font_size=18, color=COLOR_WHITE, bold=False,
+        )
+
+        # Action text
+        # Split at first colon for bold header
+        if ":" in bullet:
+            header, body = bullet.split(":", 1)
+            txBox = slide.shapes.add_textbox(
+                Inches(1.3), top, Inches(7), Inches(1.0),
+            )
+            tf = txBox.text_frame
+            tf.word_wrap = True
+            p = tf.paragraphs[0]
+
+            run_bold = p.add_run()
+            run_bold.text = header + ":"
+            run_bold.font.size = Pt(14)
+            run_bold.font.color.rgb = COLOR_WHITE
+            run_bold.font.bold = True
+            run_bold.font.name = "Calibri"
+
+            run_body = p.add_run()
+            run_body.text = body
+            run_body.font.size = Pt(14)
+            run_body.font.color.rgb = RGBColor(0xCC, 0xCC, 0xCC)
+            run_body.font.bold = False
+            run_body.font.name = "Calibri"
+        else:
+            _add_text_box(
+                slide,
+                Inches(1.3), top, Inches(7), Inches(1.0),
+                bullet,
+                font_size=14, color=COLOR_WHITE,
+            )
+
+        top += Inches(1.15)
+
+    _add_page_number(slide, page_num)
+
+
+# ---------------------------------------------------------------------------
+# Main generation function
+# ---------------------------------------------------------------------------
+
+def generate_pptx(
+    content: dict,
+    client_name: str = "",
+    quarter: str = "",
+    filename: str = "",
+) -> str:
+    """Generate the Market Updates PPTX file.
+
+    Args:
+        content: Dict with 7 slide keys from ai_content.generate_slide_content()
+        client_name: Client company name
+        quarter: e.g. "Q1 2026"
+        filename: Output filename (auto-generated if empty)
+
+    Returns:
+        Absolute path to the generated .pptx file
+    """
+    prs = Presentation()
+
+    # Set slide dimensions to 16:9
+    prs.slide_width = Emu(12192000)   # 13.333 inches
+    prs.slide_height = Emu(6858000)   # 7.5 inches
+
+    # Build slides
+    _build_section_title_slide(prs, client_name, quarter)
+    _build_trade_flows_slide(prs, content, 2)
+    _build_red_sea_slide(prs, content, 3)
+    _build_port_operations_slide(prs, content, 4)
+    _build_fleet_capacity_slide(prs, content, 5)
+    _build_overcapacity_slide(prs, content, 6)
+    _build_schedule_reliability_slide(prs, content, 7)
+    _build_action_items_slide(prs, content, 8)
+
+    # Save
+    if not filename:
+        ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+        safe_client = (client_name or "client").replace(" ", "_").replace("/", "_")
+        safe_quarter = (quarter or "QBR").replace(" ", "_")
+        filename = f"QBR_MarketUpdates_{safe_client}_{safe_quarter}_{ts}.pptx"
+
+    filepath = os.path.join(OUTPUT_DIR, filename)
+    prs.save(filepath)
+    return filepath
