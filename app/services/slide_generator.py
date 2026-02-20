@@ -179,6 +179,55 @@ def _add_source_text(slide, source_text, bottom=None):
     )
 
 
+def _add_headline_box(slide, title, headlines, left, top, width=Inches(5.5),
+                       height=Inches(4.0)):
+    """Render a styled box with a title + headline bullet items in the chart area.
+
+    Used as a replacement for empty charts when structured data is unavailable
+    but qualitative headlines exist.
+    """
+    # Light blue-gray background box
+    shape = slide.shapes.add_shape(
+        MSO_SHAPE.ROUNDED_RECTANGLE, left, top, width, height,
+    )
+    shape.fill.solid()
+    shape.fill.fore_color.rgb = RGBColor(0xF0, 0xF4, 0xF8)  # Light blue-gray
+    shape.line.color.rgb = RGBColor(0xD0, 0xD8, 0xE4)
+    shape.line.width = Pt(1)
+
+    # Accent-colored title
+    _add_text_box(
+        slide,
+        left + Inches(0.25), top + Inches(0.2), width - Inches(0.5), Inches(0.4),
+        title,
+        font_size=12, color=COLOR_ACCENT, bold=True,
+    )
+
+    # Headline bullets (compact 10pt text)
+    display_headlines = headlines[:4]  # Max 4 items
+    if display_headlines:
+        bullet_top = top + Inches(0.65)
+        txBox = slide.shapes.add_textbox(
+            left + Inches(0.25), bullet_top,
+            width - Inches(0.5), height - Inches(0.85),
+        )
+        tf = txBox.text_frame
+        tf.word_wrap = True
+
+        for i, headline in enumerate(display_headlines):
+            if i == 0:
+                p = tf.paragraphs[0]
+            else:
+                p = tf.add_paragraph()
+            # Truncate long headlines
+            display_text = headline[:120] + ("..." if len(headline) > 120 else "")
+            p.text = f"\u2022  {display_text}"
+            p.font.size = Pt(10)
+            p.font.color.rgb = COLOR_DARK
+            p.font.name = "Calibri"
+            p.space_after = Pt(6)
+
+
 # ---------------------------------------------------------------------------
 # Individual slide builders
 # ---------------------------------------------------------------------------
@@ -213,7 +262,7 @@ def _build_section_title_slide(prs, client_name, quarter):
     )
 
 
-def _build_trade_flows_slide(prs, content, page_num):
+def _build_trade_flows_slide(prs, content, page_num, extracted_data=None):
     """Slide 2: Trade Flows Are Reshaping."""
     slide = prs.slides.add_slide(prs.slide_layouts[6])
     data = content.get("trade_flows", {})
@@ -250,7 +299,7 @@ def _build_trade_flows_slide(prs, content, page_num):
     _add_page_number(slide, page_num)
 
 
-def _build_red_sea_slide(prs, content, page_num):
+def _build_red_sea_slide(prs, content, page_num, extracted_data=None):
     """Slide 3: Red Sea / Suez Canal Situation."""
     slide = prs.slides.add_slide(prs.slide_layouts[6])
     data = content.get("red_sea", {})
@@ -304,7 +353,7 @@ def _build_red_sea_slide(prs, content, page_num):
     _add_page_number(slide, page_num)
 
 
-def _build_port_operations_slide(prs, content, page_num):
+def _build_port_operations_slide(prs, content, page_num, extracted_data=None):
     """Slide 4: Port Operations & Equipment Availability."""
     slide = prs.slides.add_slide(prs.slide_layouts[6])
     data = content.get("port_operations", {})
@@ -371,49 +420,56 @@ def _build_fleet_capacity_slide(prs, content, page_num, extracted_data=None):
 
     has_chart_data = bool(chart_categories)
 
-    chart_data_obj = None
-    try:
-        from pptx.chart.data import CategoryChartData
-        chart_data_obj = CategoryChartData()
+    # Get headlines for fallback
+    cc_headlines = cc.get("headlines", [])
 
-        if has_chart_data:
+    if has_chart_data:
+        # Render real chart
+        try:
+            from pptx.chart.data import CategoryChartData
+            chart_data_obj = CategoryChartData()
             chart_data_obj.categories = chart_categories
             chart_data_obj.add_series("% Growth", tuple(chart_values))
-        else:
-            # No extracted data available — show empty placeholder with note
-            chart_data_obj.categories = ["Data pending"]
-            chart_data_obj.add_series("% Growth", (0,))
 
-        chart_frame = slide.shapes.add_chart(
-            XL_CHART_TYPE.COLUMN_CLUSTERED,
-            Inches(7), Inches(2.0), Inches(5.8), Inches(4.2),
-            chart_data_obj,
-        )
-        chart = chart_frame.chart
-        chart.has_legend = False
-
-        # Style the chart
-        plot = chart.plots[0]
-        series = plot.series[0]
-        series.format.fill.solid()
-        series.format.fill.fore_color.rgb = COLOR_ACCENT
-
-        chart.value_axis.has_title = False
-        chart.category_axis.tick_labels.font.size = Pt(8)
-        chart.value_axis.tick_labels.font.size = Pt(8)
-
-        if not has_chart_data:
-            # Add "data pending" note over the empty chart
-            _add_text_box(
-                slide,
-                Inches(8), Inches(3.5), Inches(3.5), Inches(0.5),
-                "Chart data pending from Alphaliner",
-                font_size=11, color=COLOR_GRAY,
+            chart_frame = slide.shapes.add_chart(
+                XL_CHART_TYPE.COLUMN_CLUSTERED,
+                Inches(7), Inches(2.0), Inches(5.8), Inches(4.2),
+                chart_data_obj,
             )
+            chart = chart_frame.chart
+            chart.has_legend = False
 
-    except Exception as e:
-        print(f"[slide_generator] Chart creation failed: {e}")
-        # Fallback: show data points as callouts
+            plot = chart.plots[0]
+            series = plot.series[0]
+            series.format.fill.solid()
+            series.format.fill.fore_color.rgb = COLOR_ACCENT
+
+            chart.value_axis.has_title = False
+            chart.category_axis.tick_labels.font.size = Pt(8)
+            chart.value_axis.tick_labels.font.size = Pt(8)
+
+        except Exception as e:
+            print(f"[slide_generator] Chart creation failed: {e}")
+            dp = data.get("data_points", {})
+            if dp:
+                _add_data_callout(
+                    slide, "Total Growth", dp.get("total_growth", "N/A"),
+                    Inches(7.5), Inches(2.5), value_color=COLOR_GREEN,
+                )
+                _add_data_callout(
+                    slide, "Top Grower", dp.get("top_grower", "N/A"),
+                    Inches(7.5), Inches(4.0), value_color=COLOR_ACCENT,
+                )
+    elif cc_headlines:
+        # No chart data — render headline summary box instead
+        _add_headline_box(
+            slide,
+            "Carrier Fleet News & Developments",
+            cc_headlines,
+            Inches(7), Inches(2.0), Inches(5.8), Inches(4.2),
+        )
+    else:
+        # No chart data and no headlines — show data point callouts
         dp = data.get("data_points", {})
         if dp:
             _add_data_callout(
@@ -425,7 +481,7 @@ def _build_fleet_capacity_slide(prs, content, page_num, extracted_data=None):
                 Inches(7.5), Inches(4.0), value_color=COLOR_ACCENT,
             )
 
-    _add_source_text(slide, "Alphaliner")
+    _add_source_text(slide, "Alphaliner, Container News")
     _add_page_number(slide, page_num)
 
 
@@ -448,6 +504,10 @@ def _build_overcapacity_slide(prs, content, page_num, extracted_data=None):
         ("2028:", dp.get("2028_growth", "Data pending")),
     ]
 
+    # Determine if values are real numbers (start with + or ~) vs qualitative text
+    def _is_real_value(val):
+        return val and (val.startswith("+") or val.startswith("~") or val[0].isdigit())
+
     for i, (year_label, growth) in enumerate(years):
         top = Inches(2.2) + Inches(1.3) * i
 
@@ -457,11 +517,21 @@ def _build_overcapacity_slide(prs, content, page_num, extracted_data=None):
             year_label,
             font_size=36, color=COLOR_DARK, bold=True,
         )
+        # Green for real values, accent blue for qualitative text, gray only for true N/A
+        if _is_real_value(growth):
+            value_color = COLOR_GREEN
+            value_size = 36
+        elif growth and growth != "N/A":
+            value_color = COLOR_ACCENT
+            value_size = 20  # Smaller for qualitative text
+        else:
+            value_color = COLOR_GRAY
+            value_size = 36
         _add_text_box(
             slide,
             Inches(3.2), top, Inches(3), Inches(0.8),
             growth,
-            font_size=36, color=COLOR_GREEN if growth != "Data pending" else COLOR_GRAY, bold=True,
+            font_size=value_size, color=value_color, bold=True,
         )
 
     # Bullets on right side
@@ -474,44 +544,40 @@ def _build_overcapacity_slide(prs, content, page_num, extracted_data=None):
     ed = extracted_data or {}
     oc = ed.get("overcapacity", {})
     delivery_projections = oc.get("delivery_projections", [])
+    oc_headlines = oc.get("headlines", [])
 
-    try:
-        from pptx.chart.data import CategoryChartData
-        chart_data_obj = CategoryChartData()
-
-        if delivery_projections and len(delivery_projections) >= 2:
-            # Use real extracted delivery projection data
+    if delivery_projections and len(delivery_projections) >= 2:
+        # Render real delivery chart
+        try:
+            from pptx.chart.data import CategoryChartData
+            chart_data_obj = CategoryChartData()
             chart_data_obj.categories = [str(y) for y, _ in delivery_projections]
             chart_data_obj.add_series("Deliveries (Mteu)", tuple(v for _, v in delivery_projections))
-        else:
-            # No extracted delivery data — show placeholder
-            chart_data_obj.categories = ["Data pending"]
-            chart_data_obj.add_series("Deliveries (Mteu)", (0,))
 
-        chart_frame = slide.shapes.add_chart(
-            XL_CHART_TYPE.COLUMN_CLUSTERED,
-            Inches(7), Inches(4.5), Inches(5.5), Inches(2.5),
-            chart_data_obj,
-        )
-        chart = chart_frame.chart
-        chart.has_legend = False
-        series = chart.plots[0].series[0]
-        series.format.fill.solid()
-        series.format.fill.fore_color.rgb = COLOR_DARK
-        chart.category_axis.tick_labels.font.size = Pt(7)
-        chart.value_axis.tick_labels.font.size = Pt(7)
-
-        if not delivery_projections or len(delivery_projections) < 2:
-            _add_text_box(
-                slide,
-                Inches(8), Inches(5.5), Inches(3.5), Inches(0.4),
-                "Delivery data pending",
-                font_size=10, color=COLOR_GRAY,
+            chart_frame = slide.shapes.add_chart(
+                XL_CHART_TYPE.COLUMN_CLUSTERED,
+                Inches(7), Inches(4.5), Inches(5.5), Inches(2.5),
+                chart_data_obj,
             )
-    except Exception:
-        pass
+            chart = chart_frame.chart
+            chart.has_legend = False
+            series = chart.plots[0].series[0]
+            series.format.fill.solid()
+            series.format.fill.fore_color.rgb = COLOR_DARK
+            chart.category_axis.tick_labels.font.size = Pt(7)
+            chart.value_axis.tick_labels.font.size = Pt(7)
+        except Exception:
+            pass
+    elif oc_headlines:
+        # No delivery data — render headline box in chart area
+        _add_headline_box(
+            slide,
+            "Orderbook & Delivery Outlook",
+            oc_headlines,
+            Inches(7), Inches(4.5), Inches(5.5), Inches(2.5),
+        )
 
-    _add_source_text(slide, "Alphaliner")
+    _add_source_text(slide, "Alphaliner, Container News")
     _add_page_number(slide, page_num)
 
 
@@ -528,40 +594,43 @@ def _build_schedule_reliability_slide(prs, content, page_num, extracted_data=Non
     ed = extracted_data or {}
     sr = ed.get("schedule_reliability", {})
     historical = sr.get("historical", [])
+    sr_headlines = sr.get("headlines", [])
 
-    try:
-        from pptx.chart.data import CategoryChartData
-        chart_data_obj = CategoryChartData()
-
-        if historical and len(historical) >= 3:
-            # Use real extracted historical reliability data
-            chart_data_obj.categories = [str(y) for y, _ in historical]
+    if historical and len(historical) >= 3:
+        # Render real chart with monthly/yearly data
+        try:
+            from pptx.chart.data import CategoryChartData
+            chart_data_obj = CategoryChartData()
+            chart_data_obj.categories = [str(label) for label, _ in historical]
             chart_data_obj.add_series("Reliability %", tuple(p for _, p in historical))
             chart_title_text = f"Global Schedule Reliability ({historical[0][0]}-{historical[-1][0]})"
-        else:
-            # No extracted historical data — show empty placeholder
-            chart_data_obj.categories = ["Data pending"]
-            chart_data_obj.add_series("Reliability %", (0,))
-            chart_title_text = "Global Schedule Reliability (data pending)"
 
-        chart_frame = slide.shapes.add_chart(
-            XL_CHART_TYPE.COLUMN_CLUSTERED,
+            chart_frame = slide.shapes.add_chart(
+                XL_CHART_TYPE.COLUMN_CLUSTERED,
+                Inches(0.7), Inches(2.2), Inches(5.5), Inches(4.0),
+                chart_data_obj,
+            )
+            chart = chart_frame.chart
+            chart.has_legend = False
+            chart.has_title = True
+            chart.chart_title.text_frame.paragraphs[0].text = chart_title_text
+            chart.chart_title.text_frame.paragraphs[0].font.size = Pt(10)
+
+            series = chart.plots[0].series[0]
+            series.format.fill.solid()
+            series.format.fill.fore_color.rgb = COLOR_ACCENT
+            chart.category_axis.tick_labels.font.size = Pt(8)
+            chart.value_axis.tick_labels.font.size = Pt(8)
+        except Exception:
+            pass
+    elif sr_headlines:
+        # No chart data — render headline box with reliability trend info
+        _add_headline_box(
+            slide,
+            "Schedule Reliability Trends",
+            sr_headlines,
             Inches(0.7), Inches(2.2), Inches(5.5), Inches(4.0),
-            chart_data_obj,
         )
-        chart = chart_frame.chart
-        chart.has_legend = False
-        chart.has_title = True
-        chart.chart_title.text_frame.paragraphs[0].text = chart_title_text
-        chart.chart_title.text_frame.paragraphs[0].font.size = Pt(10)
-
-        series = chart.plots[0].series[0]
-        series.format.fill.solid()
-        series.format.fill.fore_color.rgb = COLOR_ACCENT
-        chart.category_axis.tick_labels.font.size = Pt(8)
-        chart.value_axis.tick_labels.font.size = Pt(8)
-    except Exception:
-        pass
 
     # Bullets on right
     _add_bullets(
@@ -587,7 +656,7 @@ def _build_schedule_reliability_slide(prs, content, page_num, extracted_data=Non
     _add_page_number(slide, page_num)
 
 
-def _build_action_items_slide(prs, content, page_num):
+def _build_action_items_slide(prs, content, page_num, extracted_data=None):
     """Slide 8: Strategic Ocean Action Items (dark background)."""
     slide = prs.slides.add_slide(prs.slide_layouts[6])
     _set_slide_bg(slide, COLOR_BG_DARK)
@@ -677,15 +746,15 @@ def generate_pptx(
     prs.slide_width = Emu(12192000)   # 13.333 inches
     prs.slide_height = Emu(6858000)   # 7.5 inches
 
-    # Build slides — pass extracted_data to slides that have charts
+    # Build slides — pass extracted_data to ALL slide builders
     _build_section_title_slide(prs, client_name, quarter)
-    _build_trade_flows_slide(prs, content, 2)
-    _build_red_sea_slide(prs, content, 3)
-    _build_port_operations_slide(prs, content, 4)
+    _build_trade_flows_slide(prs, content, 2, extracted_data=extracted_data)
+    _build_red_sea_slide(prs, content, 3, extracted_data=extracted_data)
+    _build_port_operations_slide(prs, content, 4, extracted_data=extracted_data)
     _build_fleet_capacity_slide(prs, content, 5, extracted_data=extracted_data)
     _build_overcapacity_slide(prs, content, 6, extracted_data=extracted_data)
     _build_schedule_reliability_slide(prs, content, 7, extracted_data=extracted_data)
-    _build_action_items_slide(prs, content, 8)
+    _build_action_items_slide(prs, content, 8, extracted_data=extracted_data)
 
     # Save
     if not filename:

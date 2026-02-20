@@ -101,16 +101,87 @@ def _find_number_near_keyword(text: str, keyword: str, window: int = 200) -> Opt
     return None
 
 
+_SENTENCE_BOILERPLATE = [
+    "cookie", "subscribe", "newsletter", "click here", "sign up",
+    "privacy policy", "terms of service", "accept all", "manage consent",
+    "you searched for", "found 0 posts", "found 1 post",
+    "search results for", "showing results", "found ", " posts for",
+    "log in", "register now",
+]
+
+
 def _extract_sentences_with_keyword(text: str, keyword: str, max_sentences: int = 3) -> list[str]:
-    """Extract sentences containing a keyword."""
+    """Extract sentences containing a keyword, filtering out boilerplate."""
     sentences = re.split(r'[.!?\n]', text)
     results = []
     for s in sentences:
-        if keyword.lower() in s.lower() and len(s.strip()) > 20:
-            results.append(s.strip())
+        s_stripped = s.strip()
+        if keyword.lower() in s_stripped.lower() and len(s_stripped) > 20:
+            # Skip boilerplate / search page UI text
+            s_lower = s_stripped.lower()
+            if any(bp in s_lower for bp in _SENTENCE_BOILERPLATE):
+                continue
+            # Skip section headers like "[gCaptain - Congestion]"
+            if s_stripped.startswith('[') and ']' in s_stripped[:50]:
+                continue
+            results.append(s_stripped)
             if len(results) >= max_sentences:
                 break
     return results
+
+
+_BOILERPLATE_KEYWORDS = [
+    "cookie", "subscribe", "newsletter", "click here", "sign up",
+    "privacy policy", "terms of service", "accept all", "manage consent",
+    "advertisement", "sponsored", "log in", "register now",
+    "based on existing", "capacity available on board",
+    "the percentage shown", "the light coloured bar",
+    "you searched for", "found 0 posts", "found 1 post",
+    "rank  operator", "operator  teu", "includes ",
+    "search results for", "showing results",
+    "found ", " posts for",
+]
+
+
+def _extract_headlines(text: str, keywords: list[str], max_headlines: int = 5) -> list[str]:
+    """Extract headline-like lines (25-200 chars) matching any keyword.
+
+    Filters out boilerplate (cookie banners, subscribe prompts, etc.).
+    Returns deduplicated headlines in order of appearance.
+    """
+    if not text:
+        return []
+    lines = text.split('\n')
+    headlines = []
+    seen_lower = set()
+    for line in lines:
+        line = line.strip()
+        if not (25 <= len(line) <= 200):
+            continue
+        # Skip blockquotes, table rows, and navigation-like lines
+        if line.startswith('>') or line.startswith('|') or line.startswith('['):
+            continue
+        # Skip lines that look like table data (multiple double-spaces = columns)
+        if line.count('  ') >= 3:
+            continue
+        # Skip comma-heavy lines (likely name lists, not headlines)
+        if line.count(',') >= 4:
+            continue
+        lower = line.lower()
+        # Must match at least one keyword
+        if not any(kw.lower() in lower for kw in keywords):
+            continue
+        # Reject boilerplate
+        if any(bp in lower for bp in _BOILERPLATE_KEYWORDS):
+            continue
+        # Deduplicate
+        if lower in seen_lower:
+            continue
+        seen_lower.add(lower)
+        headlines.append(line)
+        if len(headlines) >= max_headlines:
+            break
+    return headlines
 
 
 # ---------------------------------------------------------------------------
@@ -173,12 +244,20 @@ def extract_carrier_capacity(sources: dict) -> dict:
         "top_grower_pct": None,
         "biggest_reducer": None,
         "biggest_reducer_pct": None,
+        "headlines": [],
         "confidence": "none",
     }
 
     text = _get_source_data(sources, "carrier_news")
     if not text:
         return result
+
+    # Extract carrier/fleet/capacity headlines as fallback content
+    result["headlines"] = _extract_headlines(text, [
+        "carrier", "fleet", "capacity", "TEU", "vessel", "ship",
+        "container", "delivery", "newbuild", "orderbook", "MSC",
+        "Maersk", "CMA CGM", "COSCO", "Hapag-Lloyd",
+    ])
 
     carriers_found = {}
 
@@ -440,6 +519,13 @@ def extract_schedule_reliability(sources: dict) -> dict:
         historical: list of (year, pct) tuples if found
         confidence: 'high'|'medium'|'low'|'none'
     """
+    _MONTHS = (
+        "January", "February", "March", "April", "May", "June",
+        "July", "August", "September", "October", "November", "December",
+    )
+    _MONTH_NUM = {m.lower(): i + 1 for i, m in enumerate(_MONTHS)}
+    _MONTH_PATTERN = "|".join(_MONTHS)
+
     result = {
         "global_reliability_pct": None,
         "best_carrier": None,
@@ -449,12 +535,19 @@ def extract_schedule_reliability(sources: dict) -> dict:
         "best_alliance": None,
         "yoy_change": None,
         "historical": [],
+        "headlines": [],
         "confidence": "none",
     }
 
     text = _get_source_data(sources, "schedule_reliability")
     if not text:
         return result
+
+    # Extract headlines for fallback content
+    result["headlines"] = _extract_headlines(text, [
+        "reliability", "on-time", "schedule", "delay", "carrier",
+        "performance", "alliance", "Sea-Intelligence",
+    ])
 
     # Look for global reliability percentage
     reliability_pcts = _find_percentages(text, near_keyword="reliability")
@@ -469,6 +562,68 @@ def extract_schedule_reliability(sources: dict) -> dict:
         if reasonable:
             result["global_reliability_pct"] = reasonable[0]
             result["confidence"] = "medium"
+
+    # ---- Monthly data from article titles ----
+    # Sea-Intelligence titles have "62.8% in December 2025" (percent BEFORE year)
+    # Reverse regex: PERCENT ... MONTH YEAR
+    monthly_data = []  # list of (year, month_num, pct) for chart
+    reverse_pattern = re.compile(
+        r'([\d.]+)\s*%\s*(?:in|for|during)\s+(' + _MONTH_PATTERN + r')\s+(20[12]\d)',
+        re.IGNORECASE,
+    )
+    for match in reverse_pattern.finditer(text):
+        try:
+            pct = float(match.group(1))
+            month_name = match.group(2).lower()
+            year = int(match.group(3))
+            month_num = _MONTH_NUM.get(month_name, 0)
+            if 20 <= pct <= 95 and 2020 <= year <= 2026 and month_num:
+                monthly_data.append((year, month_num, pct))
+                # Use the most recent as global reliability if not yet set
+                if result["global_reliability_pct"] is None:
+                    result["global_reliability_pct"] = pct
+                    result["confidence"] = "medium"
+        except ValueError:
+            pass
+
+    # Also try forward pattern: MONTH YEAR ... PERCENT
+    forward_month_pattern = re.compile(
+        r'(' + _MONTH_PATTERN + r')\s+(20[12]\d)\D{0,40}?([\d.]+)\s*%',
+        re.IGNORECASE,
+    )
+    for match in forward_month_pattern.finditer(text):
+        try:
+            month_name = match.group(1).lower()
+            year = int(match.group(2))
+            pct = float(match.group(3))
+            month_num = _MONTH_NUM.get(month_name, 0)
+            if 20 <= pct <= 95 and 2020 <= year <= 2026 and month_num:
+                monthly_data.append((year, month_num, pct))
+        except ValueError:
+            pass
+
+    # Deduplicate monthly data by (year, month) keeping first occurrence
+    seen_monthly = {}
+    for year, month_num, pct in monthly_data:
+        key = (year, month_num)
+        if key not in seen_monthly:
+            seen_monthly[key] = pct
+
+    # Sort by (year, month) and use as historical data with month labels
+    if seen_monthly:
+        sorted_monthly = sorted(seen_monthly.items())
+        # Convert to (label, pct) tuples for chart display
+        month_abbrevs = ["", "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+                         "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+        # Override historical with monthly granularity if we got good data
+        result["historical"] = [
+            (f"{month_abbrevs[m]} {y}", pct)
+            for (y, m), pct in sorted_monthly
+        ]
+        # Pick the most recent as global_reliability_pct
+        latest_key = sorted_monthly[-1][0]
+        result["global_reliability_pct"] = seen_monthly[latest_key]
+        result["confidence"] = "medium"
 
     # Look for carrier-specific reliability
     for carrier in TOP_CARRIERS:
@@ -509,26 +664,40 @@ def extract_schedule_reliability(sources: dict) -> dict:
     if yoy_sentences:
         result["yoy_change"] = yoy_sentences[0]
 
-    # Try to find historical data points (year + percentage pairs)
-    year_pct_pattern = re.compile(r'(20[12]\d)\D{0,30}?([\d.]+)\s*%')
-    for match in year_pct_pattern.finditer(text):
-        try:
-            year = int(match.group(1))
-            pct = float(match.group(2))
-            if 2016 <= year <= 2026 and 10 <= pct <= 95:
-                result["historical"].append((year, pct))
-        except ValueError:
-            pass
+    # If monthly parsing didn't populate historical, fall back to year-level
+    if not result["historical"]:
+        # Forward: YEAR ... PERCENT
+        year_pct_pattern = re.compile(r'(20[12]\d)\D{0,30}?([\d.]+)\s*%')
+        for match in year_pct_pattern.finditer(text):
+            try:
+                year = int(match.group(1))
+                pct = float(match.group(2))
+                if 2016 <= year <= 2026 and 10 <= pct <= 95:
+                    result["historical"].append((str(year), pct))
+            except ValueError:
+                pass
 
-    # Deduplicate historical and sort
-    if result["historical"]:
-        seen = {}
-        for year, pct in result["historical"]:
-            if year not in seen:
-                seen[year] = pct
-        result["historical"] = sorted(seen.items())
-        if len(result["historical"]) >= 3:
-            result["confidence"] = "high"
+        # Reverse: PERCENT ... YEAR
+        pct_year_pattern = re.compile(r'([\d.]+)\s*%\D{0,30}?(20[12]\d)')
+        for match in pct_year_pattern.finditer(text):
+            try:
+                pct = float(match.group(1))
+                year = int(match.group(2))
+                if 2016 <= year <= 2026 and 10 <= pct <= 95:
+                    result["historical"].append((str(year), pct))
+            except ValueError:
+                pass
+
+        # Deduplicate and sort
+        if result["historical"]:
+            seen = {}
+            for label, pct in result["historical"]:
+                if label not in seen:
+                    seen[label] = pct
+            result["historical"] = sorted(seen.items())
+
+    if len(result["historical"]) >= 3:
+        result["confidence"] = "high"
 
     return result
 
@@ -721,6 +890,7 @@ def extract_trade_flow_trends(sources: dict) -> dict:
         "tariff_impact": None,
         "volume_change_pct": None,
         "key_trends": [],
+        "headlines": [],
         "confidence": "none",
     }
 
@@ -730,20 +900,45 @@ def extract_trade_flow_trends(sources: dict) -> dict:
 
     result["confidence"] = "low"
 
-    # NA import trend
+    # Extract headlines with broadened keywords
+    result["headlines"] = _extract_headlines(text, [
+        "import", "export", "tariff", "freight", "demand", "cargo",
+        "ocean", "rate", "volume", "trade", "container", "shipping",
+        "pull-forward", "front-loading", "supply chain",
+    ])
+
+    # NA import trend — broadened keyword search
     na_sentences = _extract_sentences_with_keyword(text, "US import") or \
                    _extract_sentences_with_keyword(text, "North America") or \
-                   _extract_sentences_with_keyword(text, "NA import")
+                   _extract_sentences_with_keyword(text, "NA import") or \
+                   _extract_sentences_with_keyword(text, "import volume") or \
+                   _extract_sentences_with_keyword(text, "import demand")
     if na_sentences:
         result["na_import_trend"] = na_sentences[0][:200]
         result["confidence"] = "medium"
+    elif result["headlines"]:
+        # Use first headline mentioning import as fallback
+        for hl in result["headlines"]:
+            if any(kw in hl.lower() for kw in ["import", "us", "america", "demand"]):
+                result["na_import_trend"] = hl[:200]
+                result["confidence"] = "medium"
+                break
 
-    # Global trade trend
+    # Global trade trend — broadened keyword search
     global_sentences = _extract_sentences_with_keyword(text, "global trade") or \
                        _extract_sentences_with_keyword(text, "world trade") or \
-                       _extract_sentences_with_keyword(text, "container trade")
+                       _extract_sentences_with_keyword(text, "container trade") or \
+                       _extract_sentences_with_keyword(text, "ocean freight") or \
+                       _extract_sentences_with_keyword(text, "freight rate") or \
+                       _extract_sentences_with_keyword(text, "shipping")
     if global_sentences:
         result["global_trade_trend"] = global_sentences[0][:200]
+    elif result["headlines"]:
+        # Use first headline mentioning trade/freight as fallback
+        for hl in result["headlines"]:
+            if any(kw in hl.lower() for kw in ["trade", "freight", "ocean", "rate", "shipping"]):
+                result["global_trade_trend"] = hl[:200]
+                break
 
     # Tariff impact
     tariff_sentences = _extract_sentences_with_keyword(text, "tariff")
@@ -760,8 +955,8 @@ def extract_trade_flow_trends(sources: dict) -> dict:
         if reasonable:
             result["volume_change_pct"] = reasonable[0]
 
-    # Key trends
-    for kw in ["demand", "volume", "trade", "cargo"]:
+    # Key trends — broadened keyword set
+    for kw in ["demand", "volume", "trade", "cargo", "import", "tariff", "freight", "ocean", "rate"]:
         trends = _extract_sentences_with_keyword(text, kw, max_sentences=1)
         result["key_trends"].extend(trends)
         if len(result["key_trends"]) >= 3:
@@ -793,12 +988,20 @@ def extract_overcapacity_data(sources: dict) -> dict:
         "orderbook_teu": None,
         "orderbook_pct_of_fleet": None,
         "delivery_projections": [],
+        "headlines": [],
         "confidence": "none",
     }
 
     text = _get_source_data(sources, "carrier_news")
     if not text:
         return result
+
+    # Extract orderbook/delivery/overcapacity headlines as fallback
+    result["headlines"] = _extract_headlines(text, [
+        "orderbook", "order book", "delivery", "overcapacity",
+        "newbuild", "fleet growth", "vessel", "capacity",
+        "TEU", "tonnage", "accelerat",
+    ])
 
     # Look for year-specific growth projections using line-level patterns.
     # We need to find growth/fleet/capacity projections, NOT carrier-row data.
@@ -950,8 +1153,14 @@ def extract_client_intel(sources: dict, client_name: str) -> dict:
         "shipment_count": None,
         "top_origins": [],
         "top_ports": [],
+        "top_foreign_ports": [],
+        "top_trading_partner": None,
         "industry": None,
         "headquarters": None,
+        "annual_revenue": None,
+        "store_count": None,
+        "employee_count": None,
+        "earnings_headlines": [],
         "recent_headlines": [],
         "confidence": "none",
     }
@@ -979,6 +1188,11 @@ def extract_client_intel(sources: dict, client_name: str) -> dict:
             if country.lower() in ig_text.lower():
                 result["top_origins"].append(country)
 
+        # Determine top trading partner (most frequently mentioned origin)
+        if result["top_origins"]:
+            # Simple heuristic: first origin found is often the primary one
+            result["top_trading_partner"] = result["top_origins"][0]
+
         # Look for US ports
         us_ports = [
             "Los Angeles", "Long Beach", "New York", "Newark", "Savannah",
@@ -988,6 +1202,18 @@ def extract_client_intel(sources: dict, client_name: str) -> dict:
         for port in us_ports:
             if port.lower() in ig_text.lower():
                 result["top_ports"].append(port)
+
+        # Look for foreign ports (non-US)
+        foreign_ports = [
+            "Kaohsiung", "Hong Kong", "Shanghai", "Ningbo", "Busan",
+            "Shenzhen", "Yantian", "Singapore", "Ho Chi Minh", "Haiphong",
+            "Colombo", "Port Klang", "Tanjung Pelepas", "Laem Chabang",
+            "Xiamen", "Qingdao", "Tianjin", "Guangzhou", "Jakarta",
+            "Manila", "Chittagong", "Mumbai", "Chennai",
+        ]
+        for port in foreign_ports:
+            if port.lower() in ig_text.lower():
+                result["top_foreign_ports"].append(port)
 
         if result["top_origins"] or result["top_ports"]:
             result["confidence"] = "medium"
@@ -1009,6 +1235,71 @@ def extract_client_intel(sources: dict, client_name: str) -> dict:
                        _extract_sentences_with_keyword(wiki_text, "head office")
         if hq_sentences:
             result["headquarters"] = hq_sentences[0][:200]
+
+        # Revenue extraction — look for "$X.X billion" or "$X billion" or "US$X.X billion"
+        revenue_match = re.search(
+            r'(?:US)?\$\s*([\d,.]+)\s*(?:billion|B)\b', wiki_text, re.IGNORECASE
+        )
+        if revenue_match:
+            try:
+                val = float(revenue_match.group(1).replace(',', ''))
+                if 0.01 <= val <= 1000:  # Reasonable revenue range in billions
+                    result["annual_revenue"] = f"${val}B"
+            except ValueError:
+                pass
+        if result["annual_revenue"] is None:
+            # Try millions
+            revenue_match_m = re.search(
+                r'(?:US)?\$\s*([\d,.]+)\s*(?:million|M)\b', wiki_text, re.IGNORECASE
+            )
+            if revenue_match_m:
+                try:
+                    val = float(revenue_match_m.group(1).replace(',', ''))
+                    if 1 <= val <= 999999:
+                        result["annual_revenue"] = f"${val}M"
+                except ValueError:
+                    pass
+
+        # Store/location count — handle both "767 stores" and "stores 767"
+        store_match = re.search(
+            r'([\d,]+)\s*(?:stores?|locations?|outlets?|shops?|branches)\b', wiki_text, re.IGNORECASE
+        )
+        if not store_match:
+            store_match = re.search(
+                r'(?:stores?|locations?|outlets?|shops?|branches)\s+([\d,]+)', wiki_text, re.IGNORECASE
+            )
+        if store_match:
+            try:
+                val = int(store_match.group(1).replace(',', ''))
+                if 1 <= val <= 100000:
+                    result["store_count"] = val
+            except ValueError:
+                pass
+
+        # Employee count — handle both "39,000 employees" and "employees 39,000"
+        emp_match = re.search(
+            r'([\d,]+)\s*(?:employees?|workers?|staff|associates)\b', wiki_text, re.IGNORECASE
+        )
+        if not emp_match:
+            emp_match = re.search(
+                r'(?:employees?|workers?|staff|associates)\s+([\d,]+)', wiki_text, re.IGNORECASE
+            )
+        if emp_match:
+            try:
+                val = int(emp_match.group(1).replace(',', ''))
+                if 100 <= val <= 10000000:
+                    result["employee_count"] = val
+            except ValueError:
+                pass
+
+    # Parse earnings news for financial headlines
+    earnings_text = _get_source_data(sources, "earnings_news")
+    if earnings_text:
+        result["earnings_headlines"] = _extract_headlines(earnings_text, [
+            "revenue", "earnings", "profit", "loss", "tariff", "cost",
+            "guidance", "outlook", "CEO", "CFO", "quarter", "fiscal",
+            "impact", "margin", client_name.split()[0] if client_name else "",
+        ])
 
     # Parse Google News
     news_text = _get_source_data(sources, "google_news")
@@ -1060,8 +1351,14 @@ def extract_all(collected_data: dict, client_name: str = "") -> dict:
             "shipment_count": None,
             "top_origins": [],
             "top_ports": [],
+            "top_foreign_ports": [],
+            "top_trading_partner": None,
             "industry": None,
             "headquarters": None,
+            "annual_revenue": None,
+            "store_count": None,
+            "employee_count": None,
+            "earnings_headlines": [],
             "recent_headlines": [],
             "confidence": "none",
         }
