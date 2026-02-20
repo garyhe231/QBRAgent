@@ -229,7 +229,17 @@
                     </ol>
                 </div>
             </div>
-            <p><small>Data sources: Freightos FBX, Drewry WCI, Alphaliner, The Loadstar, gCaptain, Splash247, Sea-Intelligence, FreightWaves, Wikipedia</small></p>
+            <p style="margin-top:1rem;"><strong>Data Sources (13 total):</strong></p>
+            <div class="grid">
+                <div>
+                    <p><small><strong>Market Intelligence (7):</strong><br>
+                    Freightos FBX, Drewry WCI, The Loadstar, gCaptain, Splash247, Sea-Intelligence, FreightWaves, Alphaliner, Container News</small></p>
+                </div>
+                <div>
+                    <p><small><strong>Client-Specific (6):</strong><br>
+                    ImportGenius (US import records), Client Website, Wikipedia, SEC Edgar (earnings filings), Google News, Earnings Reports</small></p>
+                </div>
+            </div>
         </article>
     </main>
 
@@ -299,16 +309,40 @@
             setStep(3);
             log(`Data collected: ${data.sources.ok} sources OK, ${data.sources.failed} failed`, data.sources.failed > 0 ? 'err' : 'ok');
 
+            // Log per-source details
+            if (data.source_details) {
+                const cats = {market: 'Market Intel', client_trade: 'Trade Records', client_profile: 'Client Profile', client_financials: 'Financials', client_news: 'News'};
+                for (const src of data.source_details) {
+                    const icon = src.status === 'ok' ? '✓' : '✗';
+                    const type = src.status === 'ok' ? 'ok' : 'err';
+                    const cat = cats[src.category] || src.category;
+                    log(`  ${icon} [${cat}] ${src.name}${src.data_length ? ' (' + (src.data_length/1000).toFixed(1) + 'KB)' : ''}`, type);
+                }
+            }
+
             setStep(4);
             log(`Generated ${data.slides_generated} slides`, 'ok');
             log(`File: ${data.filename}`, 'ok');
             log('Done!', 'ok');
+
+            // Build source breakdown by category
+            const catNames = {market: 'Market Intel', client_trade: 'Trade Records', client_profile: 'Client Profile', client_financials: 'Financials', client_news: 'Client News'};
+            let sourceHtml = '<div style="margin-top:0.5rem;"><strong>Data Sources Collected:</strong></div><div class="source-grid">';
+            if (data.source_details) {
+                for (const src of data.source_details) {
+                    const cls = src.status === 'ok' ? 'ok' : 'failed';
+                    const cat = catNames[src.category] || '';
+                    sourceHtml += `<div class="source-chip ${cls}">${src.name}</div>`;
+                }
+            }
+            sourceHtml += '</div>';
 
             // Show result
             resultCard.style.display = '';
             document.getElementById('result-content').innerHTML = `
                 <p>Successfully generated <strong>${data.slides_generated} Market Updates slides</strong> for ${clientName} (${quarter}).</p>
                 <p>Data sources: <strong>${data.sources.ok}</strong> collected, <strong>${data.sources.failed}</strong> unavailable.</p>
+                ${sourceHtml}
                 <a href="${data.download_url}" class="download-btn">Download PPTX</a>
             `;
 

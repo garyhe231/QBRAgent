@@ -98,11 +98,23 @@ async def api_generate(request: Request):
     }
     generation_history.insert(0, record)
 
+    # Build per-source status for the UI
+    source_details = []
+    for key, src in collected_data["sources"].items():
+        source_details.append({
+            "key": key,
+            "name": src["source"],
+            "status": src["status"],
+            "category": src.get("category", "other"),
+            "data_length": len(src["data"]) if src.get("data") else 0,
+        })
+
     return {
         "status": "ok",
         "filename": filename,
         "download_url": f"/api/download/{filename}",
         "sources": collected_data["summary"],
+        "source_details": source_details,
         "slides_generated": 8,
     }
 

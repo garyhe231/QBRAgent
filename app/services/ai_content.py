@@ -24,7 +24,9 @@ def _get_claude_client():
         return None
 
 
-SYSTEM_PROMPT = """You are a senior freight forwarding market analyst preparing a Quarterly Business Review (QBR) presentation for a client. You produce concise, data-driven slide content for an executive audience.
+SYSTEM_PROMPT = """You are a senior freight forwarding market analyst preparing a Quarterly Business Review (QBR) presentation for a specific client. You produce concise, data-driven slide content for an executive audience.
+
+You tailor every slide to the specific client based on their industry, trade patterns, import volumes, and business context. Generic content is unacceptable — every bullet should connect market dynamics to what matters for THIS client.
 
 Your output must be valid JSON matching the requested schema exactly. Do not include markdown fences or extra text outside the JSON."""
 
@@ -32,69 +34,89 @@ Your output must be valid JSON matching the requested schema exactly. Do not inc
 def _build_content_prompt(collected_data: dict, client_name: str, quarter: str, trade_lanes: str) -> str:
     """Build the prompt with all collected data for Claude to analyze."""
 
-    # Gather source texts
-    source_texts = []
     sources = collected_data.get("sources", {})
+
+    # Separate market data from client-specific data
+    market_texts = []
+    client_texts = []
     for key, src in sources.items():
-        if src.get("status") == "ok" and src.get("data"):
-            source_texts.append(f"=== {src['source']} ===\n{src['data'][:3000]}")
+        if src.get("status") != "ok" or not src.get("data"):
+            continue
+        category = src.get("category", "market")
+        entry = f"=== {src['source']} ===\n{src['data'][:3000]}"
+        if category.startswith("client"):
+            client_texts.append(entry)
+        else:
+            market_texts.append(entry)
 
-    all_data = "\n\n".join(source_texts) if source_texts else "(No external data collected)"
+    market_data = "\n\n".join(market_texts) if market_texts else "(No market data collected)"
+    client_data = "\n\n".join(client_texts) if client_texts else "(No client-specific data collected)"
 
-    return f"""Based on the following market intelligence data, generate content for 7 QBR "Market Updates" slides for {client_name or 'our client'} ({quarter}).
+    return f"""Generate content for 7 QBR "Market Updates" slides for {client_name or 'our client'} ({quarter}).
 
 Trade lanes of interest: {trade_lanes or 'Asia to US/Europe'}
 
-COLLECTED MARKET DATA:
-{all_data}
+=== CLIENT-SPECIFIC INTELLIGENCE ===
+{client_data}
+
+=== MARKET INTELLIGENCE DATA ===
+{market_data}
+
+IMPORTANT INSTRUCTIONS:
+- Use the client intelligence to tailor EVERY slide to {client_name or 'this client'}'s specific situation
+- Reference the client's industry, key trade lanes, import patterns, and business context in your analysis
+- In action items, provide recommendations specific to {client_name or 'the client'}'s trade patterns and business
+- Use specific numbers, carrier names, percentages, and dates from the collected data
+- If a client imports from specific origins (e.g., China, Vietnam, Malaysia), emphasize market dynamics for those regions
+- Connect macro trends to how they impact {client_name or 'the client'}'s supply chain specifically
 
 Generate a JSON object with exactly these 7 keys. Each slide should have a "title" (string), "subtitle" (string), and "bullets" (array of strings, 3-5 per slide). Some slides also need "data_points" (key-value pairs for charts/callouts).
 
 {{
   "trade_flows": {{
     "title": "Trade Flows Are Reshaping",
-    "subtitle": "How tariffs, demand shifts, and routing changes affect volumes",
+    "subtitle": "How tariffs, demand shifts, and routing changes affect {client_name or 'your'} volumes",
     "bullets": ["...", "...", "..."],
     "data_points": {{"na_import_trend": "...", "global_trade_trend": "...", "tariff_impact": "..."}}
   }},
   "red_sea": {{
     "title": "Red Sea / Suez Canal Situation Update",
-    "subtitle": "Current status and carrier responses",
+    "subtitle": "Current status and impact on {client_name or 'your'} routing",
     "bullets": ["...", "...", "..."],
     "data_points": {{"maersk_status": "...", "cma_cgm_status": "...", "others_status": "..."}}
   }},
   "port_operations": {{
     "title": "Port Operations & Equipment Availability",
-    "subtitle": "Congestion hotspots and empty container positioning",
+    "subtitle": "Congestion and equipment at {client_name or 'your'} key ports",
     "bullets": ["...", "...", "..."],
     "data_points": {{"asia_congestion": "...", "equipment_status": "...", "timeliness_trend": "..."}}
   }},
   "fleet_capacity": {{
     "title": "Top Carrier Fleet Capacity Growth",
-    "subtitle": "Fleet expansion and market share shifts",
+    "subtitle": "Fleet expansion and implications for {client_name or 'your'} carrier strategy",
     "bullets": ["...", "...", "..."],
     "data_points": {{"total_growth": "...", "top_grower": "...", "capacity_reduction": "..."}}
   }},
   "overcapacity": {{
     "title": "Overcapacity Outlook",
-    "subtitle": "New vessel deliveries and long-term supply implications",
+    "subtitle": "Rate implications for {client_name or 'your'} contract strategy",
     "bullets": ["...", "...", "..."],
     "data_points": {{"2026_growth": "...", "2027_growth": "...", "2028_growth": "..."}}
   }},
   "schedule_reliability": {{
     "title": "Schedule Reliability",
-    "subtitle": "On-time performance trends across alliances and trade lanes",
+    "subtitle": "On-time performance on {client_name or 'your'} key trade lanes",
     "bullets": ["...", "...", "..."],
     "data_points": {{"global_reliability": "...", "best_alliance": "...", "worst_lane": "..."}}
   }},
   "action_items": {{
     "title": "Strategic Ocean Action Items",
-    "subtitle": "Recommended steps for the upcoming quarter",
+    "subtitle": "Recommended priorities for {client_name or 'your organization'}",
     "bullets": ["...", "...", "...", "..."]
   }}
 }}
 
-Be specific with numbers, carrier names, percentages, and dates where possible. If data is unavailable for a topic, use general industry knowledge to provide reasonable current-state analysis. Keep each bullet to 1-2 sentences max."""
+Keep each bullet to 1-2 sentences max. Be specific and actionable."""
 
 
 def generate_content_with_claude(
